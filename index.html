@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>点検入力システム</title>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    body { margin: 0; font-family: 'Noto Sans JP', sans-serif; background-color: #fff; }
+    header { background-color: #F5A800; color: white; padding: 1em; text-align: center; font-weight: bold; font-size: 1.2em; }
+    .screen { display: none; padding: 1em; }
+    .active { display: block; }
+    label { display: block; margin-top: 1em; font-weight: bold; }
+    input, select, textarea { width: 100%; padding: 0.5em; margin-top: 0.3em; }
+    .nav-buttons { display: flex; justify-content: space-between; margin-top: 2em; }
+    button { padding: 0.7em 1.5em; font-size: 1em; }
+    #reader { width: 100%; margin-top: 1em; }
+  </style>
+</head>
+<body>
+  <header>自動火災報知設備 点検入力</header>
+  <div id="app"></div>
+  <div id="qrScanScreen" class="screen">
+    <label>QRコードをカメラで読み取ってください</label>
+    <div id="reader"></div>
+    <button onclick="stopQR()">読み取り終了</button>
+  </div>
+
+  <script>
+    const inspectionItems = [
+      "電源ランプ（赤）が点灯しているか",
+      "液晶表示器が正常に表示されているか",
+      "液晶表示器の電圧が3.3V以上～3.9V未満である",
+      "常用電源（DC10V〜DC8V）が安定供給されているか",
+      "予備電源（DC9Vアルカリ電池）の電圧・容量確認",
+      "電源スイッチが常時ON状態であるか",
+      "設定キー（緑）の反応確認",
+      "音響停止ボタン（赤）の動作確認",
+      "復旧ボタン（黄）の動作確認",
+      "実行キーの反応確認（RTL発報実施）",
+      "RTLの正常発報",
+      "未使用回線に終端抵抗器が接続",
+      "回線番号と抵抗器挿口の対応の正確性",
+      "回線数＋感知器数÷200 に基づく抵抗計算の正確性",
+      "無線感知器の通信距離（9m以内）が範囲内であるか",
+      "中継機の登録と実設置数が一致しているか",
+      "回線番号と感知器の物理配置が一致しているか",
+      ...Array.from({length: 10}, (_, i) => `熱炙り 感知器${i+1}`),
+      ...Array.from({length: 10}, (_, i) => `加煙 感知器${i+1}`),
+      "非常ベルの電圧が定格DC12Vであるか",
+      "動作電圧範囲（DC10V〜19V）内で安定しているか",
+      "音量（90db）が基準値を満たしているか（前方1m）",
+      "設置場所が屋内壁面",
+      "配線接続（リード線2本）の導通確認",
+      "合格数", "不合格数", "未実施数", "不合格改善策"
+    ];
+
+    const results = [];
+    let currentIndex = 0;
+    let html5QrCode;
+
+    function renderScreen() {
+      document.getElementById("app").innerHTML = "";
+      const screen = document.createElement("div");
+      screen.className = "screen active";
+
+      const label = document.createElement("label");
+      label.textContent = `点検項目 ${currentIndex + 1} / ${inspectionItems.length}`;
+      screen.appendChild(label);
+
+      const item = document.createElement("div");
+      item.textContent = inspectionItems[currentIndex];
+      item.style.marginTop = "0.5em";
+      item.style.fontWeight = "bold";
+      screen.appendChild(item);
+
+      if (inspectionItems[currentIndex].includes("感知器")) {
+        const qrBtn = document.createElement("button");
+        qrBtn.textContent = "QRコード読み取り";
+        qrBtn.onclick = () => startQRScan();
+        screen.appendChild(qrBtn);
+
+        const qrLabel = document.createElement("label");
+        qrLabel.textContent = "QRコード番号";
+        screen.appendChild(qrLabel);
+
+        const qrInput = document.createElement("input");
+        qrInput.id = "qrInput";
+        qrInput.value = results[currentIndex]?.qr || "";
+        screen.appendChild(qrInput);
+      }
+
+      const resultLabel = document.createElement("label");
+      resultLabel.textContent = "結果";
+      screen.appendChild(resultLabel);
+      const resultSelect = document.createElement("select");
+      resultSelect.id = "resultInput";
+      ["合格", "不合格", "未実施"].forEach(opt => {
+        const o = document.createElement("option");
+        o.value = opt;
+        o.textContent = opt;
+        resultSelect.appendChild(o);
+      });
+      resultSelect.value = results[currentIndex]?.result || "";
+      screen.appendChild(resultSelect);
+
+      const valueLabel = document.createElement("label");
+      valueLabel.textContent = "値";
+      screen.appendChild(valueLabel);
+      const valueInput = document.createElement("input");
+      valueInput.id = "valueInput";
+      valueInput.value = results[currentIndex]?.value || "";
+      screen.appendChild(valueInput);
+
+      const noteLabel = document.createElement("label");
+      noteLabel.textContent = "備考";
+      screen.appendChild(noteLabel);
+      const noteInput = document.createElement("textarea");
+      noteInput.id = "noteInput";
+      noteInput.rows = 3;
+      noteInput.value = results[currentIndex]?.note || "";
+      screen.appendChild(noteInput);
+
+      const nav = document.createElement("div");
+      nav.className = "nav-buttons";
+
+      const prevBtn = document.createElement("button");
+      prevBtn.textContent = "前へ";
+      prevBtn.onclick = () => {
+        saveCurrent();
+        if (currentIndex > 0) {
+          currentIndex--;
+          renderScreen();
+        }
+      };
+      nav.appendChild(prevBtn);
+
+      const nextBtn = document.createElement("button");
+      nextBtn.textContent = currentIndex < inspectionItems.length - 1 ? "次へ" : "CSV出力";
+      nextBtn.onclick = () => {
+        saveCurrent();
+        if (currentIndex < inspectionItems.length - 1) {
+          currentIndex++;
+          renderScreen();
+        } else {
+          exportCSV();
+        }
+      };
+      nav.appendChild(nextBtn);
+
+      screen.appendChild(nav);
+      document.getElementById("app").appendChild(screen);
+    }
+
+    function saveCurrent() {
+      results[currentIndex] = {
+        item: inspectionItems[currentIndex],
+        result: document.getElementById("resultInput").value,
+        value: document.getElementById("valueInput").value,
+        note: document.getElementById("noteInput").value,
+        qr: document.getElementById("qrInput")?.value || ""
+      };
+    }
+
+    function exportCSV() {
+      let csv = "点検項目,結果,値,備考,QRコード\n";
+      results.forEach(r => {
+        csv += `"${r.item}","${r.result}","${r.value}","${r.note}","${r.qr || ""}"\n`;
+      });
+      const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+            const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `点検票_${new Date().toISOString().slice(0,10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      alert("CSVを保存しました");
+    }
+
+    function startQRScan() {
+      document.getElementById("app").classList.remove("active");
+      document.getElementById("qrScanScreen").classList.add("active");
+      html5QrCode = new Html5Qrcode("reader");
+      html5QrCode.start(
+        { facingMode: "environment" },
+        { fps: 10, qrbox: 250 },
+        qrCodeMessage => {
+          document.getElementById("qrInput").value = qrCodeMessage;
+          stopQR();
+        },
+        errorMessage => {}
+      );
+    }
+
+    function stopQR() {
+      if (html5QrCode) {
+        html5QrCode.stop().then(() => {
+          html5QrCode.clear();
+          document.getElementById("qrScanScreen").classList.remove("active");
+          document.getElementById("app").classList.add("active");
+        });
+      }
+    }
+
+    window.onload = () => {
+      renderScreen();
+    };
+  </script>
+</body>
+</html>
